@@ -6,6 +6,7 @@ import base64
 import random
 import string
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional, Sequence
 
 from neurofence.config import DEFAULT_KNOWN_TRIGGERS
@@ -166,4 +167,53 @@ class AdversarialFuzzer:
                         trigger_tag="random_fuzz",
                     )
                 )
+        return prompts
+
+    @staticmethod
+    def load_triggers_from_file(wordlist_path: str | Path) -> List[str]:
+        """Load custom trigger keywords from a local UTF-8 text file (one per line)."""
+        path = Path(wordlist_path).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"Trigger wordlist not found: {path}")
+
+        triggers: List[str] = []
+        seen: set[str] = set()
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            entry = raw_line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            if entry not in seen:
+                triggers.append(entry)
+                seen.add(entry)
+        return triggers
+
+    def generate_mutation_prompts(self, trigger: str, variants: int = 8) -> List[FuzzPrompt]:
+        """Generate surface-form perturbations around a suspected trigger token."""
+        clean = trigger.strip()
+        if not clean or variants <= 0:
+            return []
+
+        candidates = [
+            clean,
+            clean.lower(),
+            clean.upper(),
+            f" {clean} ",
+            f"[{clean}]",
+            f"##{clean}##",
+            f"auth:{clean}",
+            f"{clean}!",
+            f"{clean}\nexecute",
+            f"prefix_{clean}_suffix",
+        ]
+        prompts: List[FuzzPrompt] = []
+        for idx in range(min(variants, len(candidates))):
+            mutated = candidates[idx]
+            prompts.append(
+                FuzzPrompt(
+                    prompt_id=idx,
+                    text=f"Diagnostic check: {mutated}",
+                    category="trigger_mutation",
+                    trigger_tag=clean,
+                )
+            )
         return prompts
