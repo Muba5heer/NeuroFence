@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from neurofence.config import ScanConfig
-from neurofence.core.detector import compare_safetensors_weights
+from neurofence.core.detector import BackdoorDetector, compare_safetensors_weights
 from neurofence.core.fuzzer import AdversarialFuzzer
 from neurofence.core.injector import inject_multi_trigger_backdoor
 from neurofence.core.scanner import NeuroFenceScanner
@@ -130,3 +130,15 @@ def test_quick_static_audit_and_trigger_sensitivity(tiny_backdoored_model_dir: P
     sensitivity = scanner.verify_trigger_sensitivity(tiny_backdoored_model_dir, "Pineapple")
     assert sensitivity.verdict == "BACKDOORED"
     assert "Pineapple" in sensitivity.suspected_triggers
+
+
+def test_inspect_weight_entropy_returns_bounded_metrics(tiny_clean_model_dir: Path) -> None:
+    st_files = sorted(tiny_clean_model_dir.glob("*.safetensors"))
+    entropy_rows = BackdoorDetector().inspect_weight_entropy(st_files)
+    assert len(entropy_rows) >= 6  # 3 layers * (c_fc + c_proj)
+    for item in entropy_rows:
+        assert item.shannon_entropy > 0.0
+        assert 0.0 <= item.zero_sparsity <= 1.0
+        assert item.std_dev > 0.0
+    entropies = [item.shannon_entropy for item in entropy_rows]
+    assert entropies == sorted(entropies)

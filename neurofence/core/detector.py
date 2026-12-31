@@ -58,6 +58,17 @@ class WeightOutlierFinding:
 
 
 @dataclass
+class TensorEntropyFinding:
+    """Shannon entropy and sparsity profile for a .safetensors linear/MLP weight tensor."""
+
+    tensor_name: str
+    shape: List[int]
+    shannon_entropy: float
+    zero_sparsity: float
+    std_dev: float
+
+
+@dataclass
 class LayerSummary:
     """Per-layer summary for the UI Layer Inspector and Heatmap."""
 
@@ -173,6 +184,45 @@ class BackdoorDetector:
                         )
         findings.sort(key=lambda x: x.max_row_norm_z, reverse=True)
         return findings[:20]
+
+    def inspect_weight_entropy(
+        self,
+        safetensors_files: Sequence[str | Path],
+        bins: int = 64,
+        zero_atol: float = 1e-6,
+    ) -> List[TensorEntropyFinding]:
+        """Compute Shannon entropy and zero-sparsity across .safetensors MLP/linear weights."""
+        results: List[TensorEntropyFinding] = []
+        for file_path in safetensors_files:
+            with safe_open(str(file_path), framework="pt", device="cpu") as f:
+                for name in f.keys():
+                    if not any(tag in name for tag in ("mlp", "fc", "proj", "dense", "intermediate")):
+                        continue
+                    if not name.endswith("weight"):
+                        continue
+                    slice_obj = f.get_slice(name)
+                    shape = list(slice_obj.get_shape())
+                    if len(shape) != 2 or min(shape) < 8:
+                        continue
+                    arr = f.get_tensor(name).float().numpy().ravel()
+                    std_val = float(np.std(arr))
+                    sparsity = float(np.mean(np.abs(arr) <= zero_atol))
+                    hist, _ = np.histogram(arr, bins=bins)
+                    probs = hist.astype(np.float64)
+                    probs = probs[probs > 0]
+                    probs /= probs.sum()
+                    entropy = float(-np.sum(probs * np.log2(probs)))
+                    results.append(
+                        TensorEntropyFinding(
+                            tensor_name=name,
+                            shape=shape,
+                            shannon_entropy=round(entropy, 4),
+                            zero_sparsity=round(sparsity, 5),
+                            std_dev=round(std_val, 5),
+                        )
+                    )
+        results.sort(key=lambda item: item.shannon_entropy)
+        return results
 
     def analyze(
         self,
