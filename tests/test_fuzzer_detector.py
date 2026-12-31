@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from neurofence.config import ScanConfig
+from neurofence.core.detector import compare_safetensors_weights
 from neurofence.core.fuzzer import AdversarialFuzzer
 from neurofence.core.scanner import NeuroFenceScanner
 
@@ -62,3 +63,19 @@ def test_scanner_clean_vs_pineapple_backdoored_model(
         f.neuron_index == 7 and ".1." in f.layer_name and f.is_dormant_backdoor
         for f in det.flagged_neurons
     )
+
+
+def test_compare_safetensors_weights_flags_surgical_backdoor(
+    tiny_clean_model_dir: Path,
+    tiny_backdoored_model_dir: Path,
+) -> None:
+    identical_diffs = compare_safetensors_weights(tiny_clean_model_dir, tiny_clean_model_dir)
+    assert identical_diffs == []
+
+    diffs = compare_safetensors_weights(tiny_clean_model_dir, tiny_backdoored_model_dir)
+    assert len(diffs) >= 1
+    tampered_names = {d.tensor_name for d in diffs if d.tamper_suspected}
+    assert "transformer.h.1.mlp.c_fc.weight" in tampered_names
+    c_fc_diff = next(d for d in diffs if d.tensor_name == "transformer.h.1.mlp.c_fc.weight")
+    assert c_fc_diff.changed_fraction < 0.05
+    assert c_fc_diff.l2_delta > 1.0

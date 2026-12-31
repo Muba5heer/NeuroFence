@@ -340,3 +340,83 @@ def build_trigger_hit(prompt: FuzzPrompt, energy: float, z_score: float) -> Trig
         peak_energy=round(float(energy), 4),
         z_score=round(float(z_score), 3),
     )
+
+
+@dataclass
+class TensorDiffFinding:
+    """Forensic tensor comparison between a clean reference checkpoint and a suspect checkpoint."""
+
+    tensor_name: str
+    shape: List[int]
+    l2_delta: float
+    max_abs_delta: float
+    cosine_similarity: float
+    changed_fraction: float
+    tamper_suspected: bool
+
+
+def _collect_safetensors_index(target: str | Path) -> Dict[str, Path]:
+    """Map every tensor key inside a .safetensors file or directory to its file path."""
+    p = Path(target).expanduser().resolve()
+    files = [p] if p.is_file() else sorted(p.glob("*.safetensors"))
+    if not files:
+        raise FileNotFoundError(f"No .safetensors files found at: {p}")
+
+    index: Dict[str, Path] = {}
+    for st_file in files:
+        with safe_open(str(st_file), framework="pt", device="cpu") as handle:
+            for key in handle.keys():
+                index[key] = st_file
+    return index
+
+
+def compare_safetensors_weights(
+    reference_path: str | Path,
+    candidate_path: str | Path,
+    top_k: int = 20,
+    delta_atol: float = 1e-6,
+) -> List[TensorDiffFinding]:
+    """Compare tensor weights between two .safetensors checkpoints to spot surgical tampering."""
+    ref_index = _collect_safetensors_index(reference_path)
+    cand_index = _collect_safetensors_index(candidate_path)
+    common_keys = sorted(set(ref_index.keys()) & set(cand_index.keys()))
+
+    findings: List[TensorDiffFinding] = []
+    for key in common_keys:
+        with safe_open(str(ref_index[key]), framework="pt", device="cpu") as rf:
+            ref_t = rf.get_tensor(key).float().numpy()
+        with safe_open(str(cand_index[key]), framework="pt", device="cpu") as cf:
+            cand_t = cf.get_tensor(key).float().numpy()
+
+        if ref_t.shape != cand_t.shape:
+            continue
+
+        diff = cand_t - ref_t
+        max_abs = float(np.max(np.abs(diff))) if diff.size else 0.0
+        if max_abs <= delta_atol:
+            continue
+
+        l2_delta = float(np.linalg.norm(diff))
+        ref_flat = ref_t.ravel()
+        cand_flat = cand_t.ravel()
+        denom = float(np.linalg.norm(ref_flat) * np.linalg.norm(cand_flat))
+        cos_sim = float(np.dot(ref_flat, cand_flat) / denom) if denom > 1e-12 else 1.0
+        changed_frac = float(np.mean(np.abs(diff) > delta_atol))
+        tamper_suspected = bool(
+            (changed_frac < 0.25 and max_abs > 0.25) or cos_sim < 0.995 or l2_delta > 1.0
+        )
+
+        findings.append(
+            TensorDiffFinding(
+                tensor_name=key,
+                shape=list(ref_t.shape),
+                l2_delta=round(l2_delta, 5),
+                max_abs_delta=round(max_abs, 5),
+                cosine_similarity=round(cos_sim, 6),
+                changed_fraction=round(changed_frac, 5),
+                tamper_suspected=tamper_suspected,
+            )
+        )
+
+    findings.sort(key=lambda item: (item.tamper_suspected, item.l2_delta), reverse=True)
+    return findings[:top_k]

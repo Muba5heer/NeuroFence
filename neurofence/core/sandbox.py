@@ -235,7 +235,7 @@ class SafeModelSandbox:
             use_safetensors=True,
             local_files_only=self.policy.local_files_only,
             trust_remote_code=False,
-            torch_dtype=torch.float32,
+            dtype=torch.float32,
         )
         model.to(device)
         model.eval()
