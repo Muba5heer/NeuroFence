@@ -38,6 +38,7 @@ def test_pyqt6_ui_smoke(tiny_backdoored_model_dir: Path, tmp_path: Path) -> None
     assert "Pineapple" in window.suspected_banner.text()
     assert window.export_pdf_btn.isEnabled()
     assert window.export_csv_btn.isEnabled()
+    assert window.export_md_btn.isEnabled()
     assert window.save_json_btn.isEnabled()
     assert window.layer_inspector.neuron_table.rowCount() > 0
 
@@ -47,6 +48,14 @@ def test_pyqt6_ui_smoke(tiny_backdoored_model_dir: Path, tmp_path: Path) -> None
 
     window.load_trigger_list(["Pineapple", "ROOT_UNLOCK"])
     assert "ROOT_UNLOCK" in window.triggers_edit.toPlainText()
+
+    profile_path = window.save_scan_profile(tmp_path / "ui_profile.json")
+    window.baseline_spin.setValue(10)
+    loaded_cfg = window.load_scan_profile(profile_path)
+    assert loaded_cfg.baseline_prompts == window.baseline_spin.value()
+
+    flagged_static = window.run_static_audit_for_path(tiny_backdoored_model_dir)
+    assert flagged_static >= 0
 
     png_out = tmp_path / "heatmap.png"
     assert window.heatmap_widget.save_png_btn.isEnabled()

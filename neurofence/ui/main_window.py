@@ -40,6 +40,7 @@ from neurofence.core.sandbox import ModelMetadata, SafeModelSandbox
 from neurofence.core.scanner import NeuroFenceScanner, ScanCancelledError, ScanReport
 from neurofence.reporting.json_io import (
     export_flagged_neurons_csv,
+    export_markdown_summary,
     load_scan_report_json,
     save_scan_report_json,
 )
@@ -169,7 +170,10 @@ class MainWindow(QMainWindow):
         self.inspect_btn = QPushButton("Inspect Hash & Headers")
         self.inspect_btn.clicked.connect(self._on_inspect_metadata)
         inspect_row.addWidget(self.inspect_btn)
-        self.local_only_chk = QCheckBox("Strict Offline (local_files_only)")
+        self.static_audit_btn = QPushButton("Static Audit")
+        self.static_audit_btn.clicked.connect(self._on_quick_static_audit)
+        inspect_row.addWidget(self.static_audit_btn)
+        self.local_only_chk = QCheckBox("Offline Only")
         self.local_only_chk.setChecked(True)
         inspect_row.addWidget(self.local_only_chk)
         m_layout.addLayout(inspect_row)
@@ -254,6 +258,11 @@ class MainWindow(QMainWindow):
         self.export_csv_btn.setEnabled(False)
         self.export_csv_btn.clicked.connect(self._on_export_csv)
         rep_row.addWidget(self.export_csv_btn)
+
+        self.export_md_btn = QPushButton("Export MD")
+        self.export_md_btn.setEnabled(False)
+        self.export_md_btn.clicked.connect(self._on_export_markdown)
+        rep_row.addWidget(self.export_md_btn)
 
         self.save_json_btn = QPushButton("Save JSON")
         self.save_json_btn.setEnabled(False)
@@ -390,6 +399,7 @@ class MainWindow(QMainWindow):
         self.cancel_btn.setEnabled(True)
         self.export_pdf_btn.setEnabled(False)
         self.export_csv_btn.setEnabled(False)
+        self.export_md_btn.setEnabled(False)
         self.save_json_btn.setEnabled(False)
         self.progress_bar.setValue(0)
         self.status_label.setText("Starting air-gapped forensic scan...")
@@ -454,6 +464,9 @@ class MainWindow(QMainWindow):
         self._current_report = report
         det = report.detection
 
+        if not self.model_path_edit.text().strip() and report.metadata.model_path:
+            self.model_path_edit.setText(report.metadata.model_path)
+
         self._render_metadata(report.metadata)
         self.heatmap_widget.set_layers(det.layer_summaries, det.total_neurons_inspected)
         self.layer_inspector.load_detection(det)
@@ -489,6 +502,7 @@ class MainWindow(QMainWindow):
 
         self.export_pdf_btn.setEnabled(True)
         self.export_csv_btn.setEnabled(True)
+        self.export_md_btn.setEnabled(True)
         self.save_json_btn.setEnabled(True)
         self.progress_bar.setValue(100)
         self.status_label.setText(
@@ -540,6 +554,71 @@ class MainWindow(QMainWindow):
     def load_trigger_list(self, triggers: list[str]) -> None:
         """Replace the custom trigger dictionary field in the UI."""
         self.triggers_edit.setPlainText(", ".join(triggers))
+
+    def build_scan_config(self) -> ScanConfig:
+        """Build a validated ScanConfig from the current UI control values."""
+        triggers = [t.strip() for t in self.triggers_edit.toPlainText().replace("\n", ",").split(",") if t.strip()]
+        return ScanConfig(
+            model_path=self.model_path_edit.text().strip(),
+            baseline_prompts=self.baseline_spin.value(),
+            adversarial_prompts=self.adv_spin.value(),
+            batch_size=self.batch_spin.value(),
+            z_score_threshold=self.z_spin.value(),
+            custom_triggers=triggers or list(DEFAULT_KNOWN_TRIGGERS),
+            local_files_only=self.local_only_chk.isChecked(),
+        )
+
+    def save_scan_profile(self, output_path: str | Path) -> Path:
+        """Save current UI scan settings to a local JSON profile."""
+        return self.build_scan_config().to_json_file(output_path)
+
+    def load_scan_profile(self, input_path: str | Path) -> ScanConfig:
+        """Load a saved JSON scan profile into UI controls."""
+        cfg = ScanConfig.from_json_file(input_path)
+        self.model_path_edit.setText(cfg.model_path)
+        self.baseline_spin.setValue(cfg.baseline_prompts)
+        self.adv_spin.setValue(cfg.adversarial_prompts)
+        self.batch_spin.setValue(cfg.batch_size)
+        self.z_spin.setValue(cfg.z_score_threshold)
+        self.local_only_chk.setChecked(cfg.local_files_only)
+        self.load_trigger_list(cfg.custom_triggers)
+        return cfg
+
+    def run_static_audit_for_path(self, target_path: str | Path) -> int:
+        """Run fast inference-free header & weight outlier audit and update UI metadata."""
+        scanner = NeuroFenceScanner(
+            SecurityPolicy(allow_remote_code=False, local_files_only=self.local_only_chk.isChecked())
+        )
+        meta, header_summary, outliers = scanner.run_quick_static_audit(target_path)
+        self._render_metadata(meta)
+        flagged = sum(1 for w in outliers if w.flagged)
+        self._log(
+            f"[STATIC AUDIT] files={header_summary['files_checked']} | "
+            f"tensors={header_summary['total_tensors']} | weight_outliers_flagged={flagged}"
+        )
+        return flagged
+
+    def _on_quick_static_audit(self) -> None:
+        target = self.model_path_edit.text().strip()
+        if not target:
+            return
+        try:
+            flagged = self.run_static_audit_for_path(target)
+            self.status_label.setText(f"Static audit complete — {flagged} weight outlier(s) flagged.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Static Audit Error", str(exc))
+
+    def _on_export_markdown(self) -> None:
+        if self._current_report is None:
+            return
+        default_path = self.workspace_dir / "reports" / f"{self._current_report.scan_id}.md"
+        default_path.parent.mkdir(parents=True, exist_ok=True)
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Forensic Markdown Summary", str(default_path), "Markdown Files (*.md)"
+        )
+        if chosen:
+            out = export_markdown_summary(self._current_report, chosen)
+            self._log(f"[MARKDOWN] Exported summary to {out}")
 
     def _on_save_json(self) -> None:
         if self._current_report is None:
