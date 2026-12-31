@@ -48,5 +48,10 @@ def test_pyqt6_ui_smoke(tiny_backdoored_model_dir: Path, tmp_path: Path) -> None
     window.load_trigger_list(["Pineapple", "ROOT_UNLOCK"])
     assert "ROOT_UNLOCK" in window.triggers_edit.toPlainText()
 
+    png_out = tmp_path / "heatmap.png"
+    assert window.heatmap_widget.save_png_btn.isEnabled()
+    window.heatmap_widget.export_png(str(png_out))
+    assert png_out.exists() and png_out.stat().st_size > 0
+
     app.processEvents()
     window.close()

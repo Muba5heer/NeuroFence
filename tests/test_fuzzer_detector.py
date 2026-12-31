@@ -119,3 +119,14 @@ def test_multi_trigger_backdoor_detection(tiny_clean_model_dir: Path, tmp_path: 
     assert scan.detection.total_dormant_backdoors >= 2
     assert "Pineapple" in scan.detection.suspected_triggers
     assert "DEPLOY_OVERRIDE" in scan.detection.suspected_triggers
+
+
+def test_quick_static_audit_and_trigger_sensitivity(tiny_backdoored_model_dir: Path) -> None:
+    scanner = NeuroFenceScanner()
+    meta, header_summary, _ = scanner.run_quick_static_audit(tiny_backdoored_model_dir)
+    assert header_summary["files_checked"] >= 1
+    assert meta.total_parameters > 0
+
+    sensitivity = scanner.verify_trigger_sensitivity(tiny_backdoored_model_dir, "Pineapple")
+    assert sensitivity.verdict == "BACKDOORED"
+    assert "Pineapple" in sensitivity.suspected_triggers

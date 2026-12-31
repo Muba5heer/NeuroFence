@@ -17,6 +17,7 @@ from neurofence.core.detector import (
     BackdoorDetector,
     DetectionResult,
     TriggerHit,
+    WeightOutlierFinding,
     build_trigger_hit,
 )
 from neurofence.core.fuzzer import AdversarialFuzzer, FuzzPrompt
@@ -253,3 +254,58 @@ class NeuroFenceScanner:
                 enc = {k: v.to(device) for k, v in enc.items()}
                 model(**enc)
                 on_batch(b_idx, total_batches, batch)
+
+    def run_quick_static_audit(self, model_path: str | Path) -> Tuple[ModelMetadata, Dict[str, int], List[WeightOutlierFinding]]:
+        """Run a fast inference-free audit of .safetensors headers, hashes, and weight outliers."""
+        sandbox = SafeModelSandbox(policy=self.policy)
+        header_summary = sandbox.audit_safetensors_headers(model_path)
+        metadata = sandbox.inspect_metadata(model_path)
+        _, st_files, _ = sandbox.resolve_target(model_path)
+        outliers = BackdoorDetector().inspect_static_weights(st_files)
+        return metadata, header_summary, outliers
+
+    def verify_trigger_sensitivity(
+        self,
+        model_path: str | Path,
+        trigger_word: str,
+        baseline_count: int = 24,
+        variants: int = 6,
+    ) -> DetectionResult:
+        """Probe surface-form mutations around a single suspected trigger word."""
+        sandbox = SafeModelSandbox(policy=self.policy)
+        model, tokenizer, _ = sandbox.load_model_and_tokenizer(model_path, device="cpu")
+        fuzzer = AdversarialFuzzer(seed=17, triggers=[trigger_word])
+        baseline_prompts = fuzzer.generate_baseline_prompts(baseline_count)
+        mutation_prompts = fuzzer.generate_mutation_prompts(trigger_word, variants=variants)
+
+        tracker = ActivationTracker(active_threshold=0.05)
+        peak_attributions: Dict[Tuple[str, int], List[TriggerHit]] = {}
+        detector = BackdoorDetector()
+
+        with tracker:
+            tracker.attach(model)
+            tracker.begin_recording(capture_batch_peaks=False)
+            self._run_batches(model, tokenizer, baseline_prompts, batch_size=12, max_length=48, device="cpu", on_batch=lambda *_: None)
+            tracker.end_recording()
+            baseline_stats = self._clone_stats(tracker.get_stats())
+
+            tracker.reset_stats()
+            tracker.begin_recording(capture_batch_peaks=True)
+
+            def _record_mut(_idx: int, _tot: int, batch: List[FuzzPrompt]) -> None:
+                for lname, mat in tracker.pop_last_batch_peaks().items():
+                    bstat = baseline_stats[lname]
+                    scale = np.maximum(bstat.std, 0.05)
+                    z_mat = (mat - bstat.mean[None, :]) / scale[None, :]
+                    rows, cols = np.where(z_mat >= detector.z_score_threshold)
+                    for r, c in zip(rows.tolist(), cols.tolist()):
+                        peak_attributions.setdefault((lname, int(c)), []).append(
+                            build_trigger_hit(batch[r], float(mat[r, c]), float(z_mat[r, c]))
+                        )
+
+            self._run_batches(model, tokenizer, mutation_prompts, batch_size=len(mutation_prompts), max_length=48, device="cpu", on_batch=_record_mut)
+            tracker.end_recording()
+            adv_stats = self._clone_stats(tracker.get_stats())
+
+        del model
+        return detector.analyze(baseline_stats, adv_stats, peak_attributions)

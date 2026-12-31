@@ -9,8 +9,10 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -239,6 +241,11 @@ class HeatmapWidget(QWidget):
         self.stats_label = QLabel("No scan loaded")
         self.stats_label.setStyleSheet("color: #94A3B8;")
         controls.addWidget(self.stats_label)
+
+        self.save_png_btn = QPushButton("Save PNG")
+        self.save_png_btn.setEnabled(False)
+        self.save_png_btn.clicked.connect(self._on_save_png)
+        controls.addWidget(self.save_png_btn)
         layout.addLayout(controls)
 
         self.canvas = _HeatmapCanvas(self)
@@ -252,8 +259,21 @@ class HeatmapWidget(QWidget):
             self.stats_label.setText(
                 f"{len(layers)} layers | {total_neurons:,} total neurons | Click any row to inspect"
             )
+            self.save_png_btn.setEnabled(True)
         else:
             self.stats_label.setText("No scan loaded")
+            self.save_png_btn.setEnabled(False)
+
+    def export_png(self, output_path: str) -> str:
+        """Render the current heatmap canvas to a PNG image file."""
+        pixmap = self.canvas.grab()
+        pixmap.save(output_path, "PNG")
+        return output_path
+
+    def _on_save_png(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(self, "Save Heatmap Snapshot", "heatmap.png", "PNG Images (*.png)")
+        if chosen:
+            self.export_png(chosen)
 
     def _on_mode_changed(self) -> None:
         self.canvas.set_mode(self.mode_combo.currentData())
