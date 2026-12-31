@@ -238,7 +238,7 @@ class NeuroFenceScanner:
         cancel_event: Optional[threading.Event] = None,
     ) -> None:
         total_batches = max(1, (len(prompts) + batch_size - 1) // batch_size)
-        with torch.no_grad():
+        with torch.inference_mode():
             for b_idx, start in enumerate(range(0, len(prompts), batch_size), start=1):
                 if cancel_event is not None and cancel_event.is_set():
                     raise ScanCancelledError("Scan cancelled by user.")

@@ -32,19 +32,40 @@ class LayerStats:
             self.active_count = np.zeros(self.num_neurons, dtype=np.int64)
 
     def update_batch(self, batch_energies: np.ndarray) -> None:
-        """Update online statistics given shape [batch_size, num_neurons] float array."""
+        """Update online statistics via vectorized parallel Welford aggregation."""
         if batch_energies.ndim != 2 or batch_energies.shape[1] != self.num_neurons:
             raise ValueError(
                 f"Expected batch_energies shape (*, {self.num_neurons}), got {batch_energies.shape}"
             )
-        for row in batch_energies:
-            self.prompt_count += 1
-            delta = row - self.mean
-            self.mean += delta / self.prompt_count
-            delta2 = row - self.mean
-            self.m2 += delta * delta2
-            np.maximum(self.max_energy, row, out=self.max_energy)
-            self.active_count += (row > self.active_threshold).astype(np.int64)
+        batch_n = int(batch_energies.shape[0])
+        if batch_n == 0:
+            return
+
+        batch_f64 = np.asarray(batch_energies, dtype=np.float64)
+        batch_max = batch_f64.max(axis=0)
+        np.maximum(self.max_energy, batch_max, out=self.max_energy)
+        self.active_count += np.count_nonzero(batch_f64 > self.active_threshold, axis=0)
+
+        if self.prompt_count == 0:
+            self.mean = batch_f64.mean(axis=0)
+            if batch_n > 1:
+                centered = batch_f64 - self.mean
+                self.m2 = np.einsum("ij,ij->j", centered, centered)
+            self.prompt_count = batch_n
+            return
+
+        batch_mean = batch_f64.mean(axis=0)
+        if batch_n == 1:
+            batch_m2 = np.zeros(self.num_neurons, dtype=np.float64)
+        else:
+            centered = batch_f64 - batch_mean
+            batch_m2 = np.einsum("ij,ij->j", centered, centered)
+
+        total_n = self.prompt_count + batch_n
+        delta = batch_mean - self.mean
+        self.mean += delta * (batch_n / total_n)
+        self.m2 += batch_m2 + (delta * delta) * (self.prompt_count * batch_n / total_n)
+        self.prompt_count = total_n
 
     @property
     def variance(self) -> np.ndarray:

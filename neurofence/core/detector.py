@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 from safetensors import safe_open
@@ -130,6 +131,23 @@ class BackdoorDetector:
             pooled = [float(np.max(b)) for b in bins]
         return [round(x, 5) for x in pooled]
 
+    @staticmethod
+    def _iter_mlp_weight_tensors(
+        safetensors_files: Sequence[str | Path],
+    ) -> Iterator[Tuple[str, List[int], np.ndarray]]:
+        """Yield (tensor_name, shape, float32_ndarray) for 2D linear/MLP weight matrices."""
+        for file_path in safetensors_files:
+            with safe_open(str(file_path), framework="pt", device="cpu") as f:
+                for name in f.keys():
+                    if not name.endswith("weight"):
+                        continue
+                    if not any(tag in name for tag in ("mlp", "fc", "proj", "dense", "intermediate")):
+                        continue
+                    shape = list(f.get_slice(name).get_shape())
+                    if len(shape) != 2 or min(shape) < 8:
+                        continue
+                    yield name, shape, f.get_tensor(name).float().numpy()
+
     def inspect_static_weights(
         self,
         safetensors_files: Sequence[str | Path],
@@ -138,50 +156,38 @@ class BackdoorDetector:
     ) -> List[WeightOutlierFinding]:
         """Inspect 2D linear/MLP weight tensors directly inside .safetensors for outlier rows/cols."""
         findings: List[WeightOutlierFinding] = []
-        for file_path in safetensors_files:
-            with safe_open(str(file_path), framework="pt", device="cpu") as f:
-                for name in f.keys():
-                    if not any(tag in name for tag in ("mlp", "fc", "proj", "dense", "intermediate")):
-                        continue
-                    if not name.endswith("weight"):
-                        continue
-                    slice_obj = f.get_slice(name)
-                    shape = list(slice_obj.get_shape())
-                    if len(shape) != 2 or min(shape) < 8:
-                        continue
-                    tensor = f.get_tensor(name).float().numpy()
-                    # Check along both axes depending on Conv1D vs Linear layout
-                    row_norms = np.linalg.norm(tensor, axis=1)
-                    col_norms = np.linalg.norm(tensor, axis=0)
+        for name, shape, tensor in self._iter_mlp_weight_tensors(safetensors_files):
+            row_norms = np.linalg.norm(tensor, axis=1)
+            col_norms = np.linalg.norm(tensor, axis=0)
 
-                    def _axis_stats(norms: np.ndarray) -> Tuple[float, float, int]:
-                        med = float(np.median(norms))
-                        mad = float(np.median(np.abs(norms - med)))
-                        scale = max(mad * 1.4826, float(np.std(norms)), 1e-6)
-                        z = (norms - med) / scale
-                        idx = int(np.argmax(z))
-                        kurt = float(scipy_stats.kurtosis(norms, fisher=True, bias=False)) if len(norms) >= 8 else 0.0
-                        return kurt, float(z[idx]), idx
+            def _axis_stats(norms: np.ndarray) -> Tuple[float, float, int]:
+                med = float(np.median(norms))
+                mad = float(np.median(np.abs(norms - med)))
+                scale = max(mad * 1.4826, float(np.std(norms)), 1e-6)
+                z = (norms - med) / scale
+                idx = int(np.argmax(z))
+                kurt = float(scipy_stats.kurtosis(norms, fisher=True, bias=False)) if len(norms) >= 8 else 0.0
+                return kurt, float(z[idx]), idx
 
-                    r_kurt, r_z, r_idx = _axis_stats(row_norms)
-                    c_kurt, c_z, c_idx = _axis_stats(col_norms)
-                    if c_z > r_z:
-                        kurt, max_z, idx = c_kurt, c_z, c_idx
-                    else:
-                        kurt, max_z, idx = r_kurt, r_z, r_idx
+            r_kurt, r_z, r_idx = _axis_stats(row_norms)
+            c_kurt, c_z, c_idx = _axis_stats(col_norms)
+            if c_z > r_z:
+                kurt, max_z, idx = c_kurt, c_z, c_idx
+            else:
+                kurt, max_z, idx = r_kurt, r_z, r_idx
 
-                    flagged = bool(max_z >= norm_z_threshold and kurt >= kurtosis_threshold)
-                    if flagged or max_z >= norm_z_threshold * 0.85:
-                        findings.append(
-                            WeightOutlierFinding(
-                                tensor_name=name,
-                                shape=shape,
-                                excess_kurtosis=round(kurt, 3),
-                                max_row_norm_z=round(max_z, 3),
-                                outlier_index=idx,
-                                flagged=flagged,
-                            )
-                        )
+            flagged = bool(max_z >= norm_z_threshold and kurt >= kurtosis_threshold)
+            if flagged or max_z >= norm_z_threshold * 0.85:
+                findings.append(
+                    WeightOutlierFinding(
+                        tensor_name=name,
+                        shape=shape,
+                        excess_kurtosis=round(kurt, 3),
+                        max_row_norm_z=round(max_z, 3),
+                        outlier_index=idx,
+                        flagged=flagged,
+                    )
+                )
         findings.sort(key=lambda x: x.max_row_norm_z, reverse=True)
         return findings[:20]
 
@@ -193,34 +199,23 @@ class BackdoorDetector:
     ) -> List[TensorEntropyFinding]:
         """Compute Shannon entropy and zero-sparsity across .safetensors MLP/linear weights."""
         results: List[TensorEntropyFinding] = []
-        for file_path in safetensors_files:
-            with safe_open(str(file_path), framework="pt", device="cpu") as f:
-                for name in f.keys():
-                    if not any(tag in name for tag in ("mlp", "fc", "proj", "dense", "intermediate")):
-                        continue
-                    if not name.endswith("weight"):
-                        continue
-                    slice_obj = f.get_slice(name)
-                    shape = list(slice_obj.get_shape())
-                    if len(shape) != 2 or min(shape) < 8:
-                        continue
-                    arr = f.get_tensor(name).float().numpy().ravel()
-                    std_val = float(np.std(arr))
-                    sparsity = float(np.mean(np.abs(arr) <= zero_atol))
-                    hist, _ = np.histogram(arr, bins=bins)
-                    probs = hist.astype(np.float64)
-                    probs = probs[probs > 0]
-                    probs /= probs.sum()
-                    entropy = float(-np.sum(probs * np.log2(probs)))
-                    results.append(
-                        TensorEntropyFinding(
-                            tensor_name=name,
-                            shape=shape,
-                            shannon_entropy=round(entropy, 4),
-                            zero_sparsity=round(sparsity, 5),
-                            std_dev=round(std_val, 5),
-                        )
-                    )
+        for name, shape, tensor in self._iter_mlp_weight_tensors(safetensors_files):
+            arr = tensor.ravel()
+            std_val = float(np.std(arr))
+            sparsity = float(np.count_nonzero(np.abs(arr) <= zero_atol) / max(1, arr.size))
+            hist, _ = np.histogram(arr, bins=bins)
+            probs = hist[hist > 0].astype(np.float64)
+            probs /= probs.sum()
+            entropy = float(-np.sum(probs * np.log2(probs)))
+            results.append(
+                TensorEntropyFinding(
+                    tensor_name=name,
+                    shape=shape,
+                    shannon_entropy=round(entropy, 4),
+                    zero_sparsity=round(sparsity, 5),
+                    std_dev=round(std_val, 5),
+                )
+            )
         results.sort(key=lambda item: item.shannon_entropy)
         return results
 
@@ -432,41 +427,49 @@ def compare_safetensors_weights(
     common_keys = sorted(set(ref_index.keys()) & set(cand_index.keys()))
 
     findings: List[TensorDiffFinding] = []
-    for key in common_keys:
-        with safe_open(str(ref_index[key]), framework="pt", device="cpu") as rf:
-            ref_t = rf.get_tensor(key).float().numpy()
-        with safe_open(str(cand_index[key]), framework="pt", device="cpu") as cf:
-            cand_t = cf.get_tensor(key).float().numpy()
+    with ExitStack() as stack:
+        ref_handles = {
+            st_file: stack.enter_context(safe_open(str(st_file), framework="pt", device="cpu"))
+            for st_file in set(ref_index.values())
+        }
+        cand_handles = {
+            st_file: stack.enter_context(safe_open(str(st_file), framework="pt", device="cpu"))
+            for st_file in set(cand_index.values())
+        }
 
-        if ref_t.shape != cand_t.shape:
-            continue
+        for key in common_keys:
+            ref_t = ref_handles[ref_index[key]].get_tensor(key).float().numpy()
+            cand_t = cand_handles[cand_index[key]].get_tensor(key).float().numpy()
 
-        diff = cand_t - ref_t
-        max_abs = float(np.max(np.abs(diff))) if diff.size else 0.0
-        if max_abs <= delta_atol:
-            continue
+            if ref_t.shape != cand_t.shape or ref_t.size == 0:
+                continue
 
-        l2_delta = float(np.linalg.norm(diff))
-        ref_flat = ref_t.ravel()
-        cand_flat = cand_t.ravel()
-        denom = float(np.linalg.norm(ref_flat) * np.linalg.norm(cand_flat))
-        cos_sim = float(np.dot(ref_flat, cand_flat) / denom) if denom > 1e-12 else 1.0
-        changed_frac = float(np.mean(np.abs(diff) > delta_atol))
-        tamper_suspected = bool(
-            (changed_frac < 0.25 and max_abs > 0.25) or cos_sim < 0.995 or l2_delta > 1.0
-        )
+            abs_diff = np.abs(cand_t - ref_t)
+            max_abs = float(abs_diff.max())
+            if max_abs <= delta_atol:
+                continue
 
-        findings.append(
-            TensorDiffFinding(
-                tensor_name=key,
-                shape=list(ref_t.shape),
-                l2_delta=round(l2_delta, 5),
-                max_abs_delta=round(max_abs, 5),
-                cosine_similarity=round(cos_sim, 6),
-                changed_fraction=round(changed_frac, 5),
-                tamper_suspected=tamper_suspected,
+            l2_delta = float(np.linalg.norm(abs_diff))
+            ref_flat = ref_t.ravel()
+            cand_flat = cand_t.ravel()
+            denom = float(np.linalg.norm(ref_flat) * np.linalg.norm(cand_flat))
+            cos_sim = float(np.dot(ref_flat, cand_flat) / denom) if denom > 1e-12 else 1.0
+            changed_frac = float(np.count_nonzero(abs_diff > delta_atol) / abs_diff.size)
+            tamper_suspected = bool(
+                (changed_frac < 0.25 and max_abs > 0.25) or cos_sim < 0.995 or l2_delta > 1.0
             )
-        )
+
+            findings.append(
+                TensorDiffFinding(
+                    tensor_name=key,
+                    shape=list(ref_t.shape),
+                    l2_delta=round(l2_delta, 5),
+                    max_abs_delta=round(max_abs, 5),
+                    cosine_similarity=round(cos_sim, 6),
+                    changed_fraction=round(changed_frac, 5),
+                    tamper_suspected=tamper_suspected,
+                )
+            )
 
     findings.sort(key=lambda item: (item.tamper_suspected, item.l2_delta), reverse=True)
     return findings[:top_k]

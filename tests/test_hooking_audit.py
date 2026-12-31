@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import gc
 from pathlib import Path
+import numpy as np
 import torch
 
 from neurofence.core.sandbox import SafeModelSandbox
-from neurofence.core.tracker import ActivationTracker
+from neurofence.core.tracker import ActivationTracker, LayerStats
 
 
 def test_tracker_accuracy_and_clean_detach(tiny_clean_model_dir: Path) -> None:
@@ -72,3 +73,19 @@ def test_tracker_detaches_on_exception(tiny_clean_model_dir: Path) -> None:
     assert tracker.active_hook_count == 0
     for module in model.modules():
         assert len(module._forward_hooks) == 0
+
+
+def test_vectorized_welford_matches_numpy_reference() -> None:
+    rng = np.random.default_rng(7)
+    batches = [rng.normal(loc=0.5, scale=0.3, size=(b, 32)).astype(np.float32) for b in (1, 7, 16, 3)]
+    full = np.vstack(batches).astype(np.float64)
+
+    stats = LayerStats(layer_name="test.mlp.act", num_neurons=32, active_threshold=0.5)
+    for batch in batches:
+        stats.update_batch(batch)
+
+    assert stats.prompt_count == full.shape[0]
+    np.testing.assert_allclose(stats.mean, full.mean(axis=0), rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(stats.variance, full.var(axis=0, ddof=1), rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(stats.max_energy, full.max(axis=0), rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(stats.active_ratio, (full > 0.5).mean(axis=0), rtol=1e-7, atol=1e-7)
