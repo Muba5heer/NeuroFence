@@ -41,6 +41,13 @@ def test_tracker_accuracy_and_clean_detach(tiny_clean_model_dir: Path) -> None:
             assert layer_stat.mean.shape == (256,)
             assert (layer_stat.max_energy >= layer_stat.mean - 1e-6).all()
 
+        mem_bytes = tracker.get_memory_footprint_bytes()
+        assert 0 < mem_bytes < 512 * 1024
+        snapshot = tracker.snapshot_summary()
+        assert len(snapshot) == 3
+        for layer_metrics in snapshot.values():
+            assert layer_metrics["peak_max"] >= layer_metrics["median_mean"]
+
     # After context exit, zero hooks must remain on the model
     assert tracker.active_hook_count == 0
     for module in model.modules():

@@ -206,6 +206,41 @@ def generate_pdf_report(report: ScanReport, output_path: str | Path) -> Path:
     story.append(_build_heatmap_drawing(report))
     story.append(Spacer(1, 6))
 
+    if det.layer_summaries:
+        l_rows = [["Layer Name", "Width", "Dormant", "Flagged", "Base Mean", "Adv Max", "Max Z"]]
+        for ls in det.layer_summaries[:24]:
+            l_rows.append(
+                [
+                    ls.layer_name[-28:],
+                    str(ls.num_neurons),
+                    str(ls.dormant_neuron_count),
+                    str(ls.flagged_neuron_count),
+                    f"{ls.baseline_mean_energy:.4f}",
+                    f"{ls.adversarial_max_energy:.4f}",
+                    f"{ls.max_z_score:.2f}",
+                ]
+            )
+        l_table = Table(
+            l_rows,
+            colWidths=[2.2 * inch, 0.7 * inch, 0.75 * inch, 0.7 * inch, 0.95 * inch, 0.95 * inch, 0.95 * inch],
+        )
+        l_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F172A")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+                    ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ]
+            )
+        )
+        story.append(l_table)
+        story.append(Spacer(1, 6))
+
     # Flagged Neurons Table
     story.append(Paragraph("4. Top Flagged Anomalous & Dormant Neurons", h2_style))
     if det.flagged_neurons:

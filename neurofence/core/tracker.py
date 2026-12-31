@@ -62,6 +62,23 @@ class LayerStats:
             return np.zeros(self.num_neurons, dtype=np.float64)
         return self.active_count / float(self.prompt_count)
 
+    def memory_bytes(self) -> int:
+        """Return total NumPy accumulator buffer size in bytes for this layer."""
+        return int(self.mean.nbytes + self.m2.nbytes + self.max_energy.nbytes + self.active_count.nbytes)
+
+    def quantile_summary(self, dormant_ratio_threshold: float = 0.15) -> Dict[str, float]:
+        """Compute compact per-layer activation distribution percentiles and dormancy count."""
+        if self.num_neurons == 0 or self.prompt_count == 0:
+            return {"min_mean": 0.0, "median_mean": 0.0, "p95_max": 0.0, "peak_max": 0.0, "dormant_neurons": 0.0}
+        dormant = int(np.sum(self.active_ratio <= dormant_ratio_threshold))
+        return {
+            "min_mean": round(float(np.min(self.mean)), 5),
+            "median_mean": round(float(np.median(self.mean)), 5),
+            "p95_max": round(float(np.percentile(self.max_energy, 95)), 5),
+            "peak_max": round(float(np.max(self.max_energy)), 5),
+            "dormant_neurons": float(dormant),
+        }
+
 
 class ActivationTracker:
     """Safely attaches and detaches PyTorch forward hooks to measure neuron activation energy."""
@@ -210,6 +227,16 @@ class ActivationTracker:
 
     def get_stats(self) -> Dict[str, LayerStats]:
         return dict(self._stats)
+
+    def get_memory_footprint_bytes(self) -> int:
+        """Return total memory allocated by online statistics and transient peak buffers."""
+        stat_bytes = sum(s.memory_bytes() for s in self._stats.values())
+        peak_bytes = sum(arr.nbytes for arr in self._current_prompt_peaks.values())
+        return int(stat_bytes + peak_bytes)
+
+    def snapshot_summary(self) -> Dict[str, Dict[str, float]]:
+        """Return per-layer summary distributions without copying full neuron arrays."""
+        return {name: stats.quantile_summary() for name, stats in self._stats.items()}
 
     def _record_tensor(self, layer_name: str, tensor: torch.Tensor) -> None:
         if not self._recording_enabled:
