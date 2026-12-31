@@ -9,6 +9,7 @@ from neurofence.core.detector import DetectionResult, LayerSummary
 from neurofence.core.scanner import NeuroFenceScanner, ScanReport
 from neurofence.reporting.json_io import (
     export_flagged_neurons_csv,
+    export_markdown_summary,
     load_scan_report_json,
     save_scan_report_json,
 )
@@ -108,3 +109,24 @@ def test_export_flagged_neurons_csv(tiny_backdoored_model_dir: Path, tmp_path: P
     assert len(lines) >= 2
     assert lines[0].startswith("scan_id,layer_name,neuron_index")
     assert any("Pineapple" in line for line in lines[1:])
+
+
+def test_scan_config_profile_and_markdown_summary(tiny_backdoored_model_dir: Path, tmp_path: Path) -> None:
+    cfg = ScanConfig(
+        model_path=str(tiny_backdoored_model_dir),
+        baseline_prompts=24,
+        adversarial_prompts=36,
+        batch_size=12,
+        custom_triggers=["Pineapple", "DEPLOY_OVERRIDE"],
+    )
+    profile_path = cfg.to_json_file(tmp_path / "scan_profile.json")
+    loaded_cfg = ScanConfig.from_json_file(profile_path)
+    assert loaded_cfg.baseline_prompts == 24
+    assert loaded_cfg.custom_triggers == ["Pineapple", "DEPLOY_OVERRIDE"]
+
+    report = NeuroFenceScanner().run_scan(loaded_cfg)
+    md_path = export_markdown_summary(report, tmp_path / "forensic_summary.md")
+    md_text = md_path.read_text(encoding="utf-8")
+    assert "BACKDOORED" in md_text
+    assert "Pineapple" in md_text
+    assert report.metadata.combined_sha256 in md_text
