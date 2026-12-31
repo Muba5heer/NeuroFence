@@ -37,8 +37,16 @@ def test_pyqt6_ui_smoke(tiny_backdoored_model_dir: Path, tmp_path: Path) -> None
     assert "BACKDOORED" in window.verdict_badge.text()
     assert "Pineapple" in window.suspected_banner.text()
     assert window.export_pdf_btn.isEnabled()
+    assert window.export_csv_btn.isEnabled()
     assert window.save_json_btn.isEnabled()
     assert window.layer_inspector.neuron_table.rowCount() > 0
+
+    window.layer_inspector.filter_combo.setCurrentIndex(2)  # Dormant Backdoors Only
+    assert window.layer_inspector.neuron_table.rowCount() >= 1
+    window.layer_inspector.filter_combo.setCurrentIndex(0)
+
+    window.load_trigger_list(["Pineapple", "ROOT_UNLOCK"])
+    assert "ROOT_UNLOCK" in window.triggers_edit.toPlainText()
 
     app.processEvents()
     window.close()

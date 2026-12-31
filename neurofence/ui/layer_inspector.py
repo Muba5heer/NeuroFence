@@ -40,6 +40,14 @@ class LayerInspectorWidget(QWidget):
         self.layer_combo.currentIndexChanged.connect(self._on_layer_changed)
         top_bar.addWidget(self.layer_combo, stretch=1)
 
+        top_bar.addWidget(QLabel("Filter:"))
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItem("All Top Neurons", "all")
+        self.filter_combo.addItem("Anomalous / Flagged Only", "flagged")
+        self.filter_combo.addItem("Dormant Backdoors Only", "dormant")
+        self.filter_combo.currentIndexChanged.connect(self._on_filter_changed)
+        top_bar.addWidget(self.filter_combo)
+
         self.layer_meta_label = QLabel("Select a layer after scanning")
         self.layer_meta_label.setStyleSheet("color: #93C5FD; font-weight: 600;")
         top_bar.addWidget(self.layer_meta_label)
@@ -136,6 +144,9 @@ class LayerInspectorWidget(QWidget):
     def _on_layer_changed(self, index: int) -> None:
         self._populate_layer(index)
 
+    def _on_filter_changed(self) -> None:
+        self._populate_layer(self.layer_combo.currentIndex())
+
     def _populate_layer(self, index: int) -> None:
         if not (0 <= index < len(self._layers)):
             return
@@ -144,7 +155,15 @@ class LayerInspectorWidget(QWidget):
             f"Width: {layer.num_neurons} | Dormant: {layer.dormant_neuron_count} | "
             f"Flagged: {layer.flagged_neuron_count} | Max Z: {layer.max_z_score:.2f}"
         )
-        self._current_findings = layer.top_findings
+        mode = self.filter_combo.currentData()
+        if mode == "dormant":
+            findings = [f for f in layer.top_findings if f.is_dormant_backdoor]
+        elif mode == "flagged":
+            findings = [f for f in layer.top_findings if f.is_dormant_backdoor or f.z_score >= 5.0]
+        else:
+            findings = list(layer.top_findings)
+
+        self._current_findings = findings
         self.neuron_table.setRowCount(len(self._current_findings))
         for r, f in enumerate(self._current_findings):
             self.neuron_table.setItem(r, 0, QTableWidgetItem(str(f.neuron_index)))

@@ -35,9 +35,14 @@ from PyQt6.QtWidgets import (
 )
 
 from neurofence.config import DEFAULT_KNOWN_TRIGGERS, ScanConfig, SecurityPolicy
+from neurofence.core.fuzzer import AdversarialFuzzer
 from neurofence.core.sandbox import ModelMetadata, SafeModelSandbox
 from neurofence.core.scanner import NeuroFenceScanner, ScanCancelledError, ScanReport
-from neurofence.reporting.json_io import load_scan_report_json, save_scan_report_json
+from neurofence.reporting.json_io import (
+    export_flagged_neurons_csv,
+    load_scan_report_json,
+    save_scan_report_json,
+)
 from neurofence.reporting.pdf_report import generate_pdf_report
 from neurofence.ui.backdoor_lab import BackdoorLabWidget
 from neurofence.ui.heatmap_widget import HeatmapWidget
@@ -203,7 +208,13 @@ class MainWindow(QMainWindow):
 
         self.triggers_edit = QPlainTextEdit(", ".join(DEFAULT_KNOWN_TRIGGERS))
         self.triggers_edit.setMaximumHeight(70)
-        f_form.addRow("Known Triggers:", self.triggers_edit)
+        trig_wrap = QVBoxLayout()
+        trig_wrap.setContentsMargins(0, 0, 0, 0)
+        trig_wrap.addWidget(self.triggers_edit)
+        self.load_triggers_btn = QPushButton("Load Trigger Wordlist (.txt)")
+        self.load_triggers_btn.clicked.connect(self._on_load_trigger_wordlist)
+        trig_wrap.addWidget(self.load_triggers_btn)
+        f_form.addRow("Known Triggers:", trig_wrap)
         left_layout.addWidget(fuzz_box)
 
         # 3. Scan Execution & Reports
@@ -233,11 +244,16 @@ class MainWindow(QMainWindow):
         e_layout.addWidget(self.status_label)
 
         rep_row = QHBoxLayout()
-        self.export_pdf_btn = QPushButton("Export PDF Report")
+        self.export_pdf_btn = QPushButton("Export PDF")
         self.export_pdf_btn.setObjectName("SuccessButton")
         self.export_pdf_btn.setEnabled(False)
         self.export_pdf_btn.clicked.connect(self._on_export_pdf)
         rep_row.addWidget(self.export_pdf_btn)
+
+        self.export_csv_btn = QPushButton("Export CSV")
+        self.export_csv_btn.setEnabled(False)
+        self.export_csv_btn.clicked.connect(self._on_export_csv)
+        rep_row.addWidget(self.export_csv_btn)
 
         self.save_json_btn = QPushButton("Save JSON")
         self.save_json_btn.setEnabled(False)
@@ -373,6 +389,7 @@ class MainWindow(QMainWindow):
         self.scan_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.export_pdf_btn.setEnabled(False)
+        self.export_csv_btn.setEnabled(False)
         self.save_json_btn.setEnabled(False)
         self.progress_bar.setValue(0)
         self.status_label.setText("Starting air-gapped forensic scan...")
@@ -471,6 +488,7 @@ class MainWindow(QMainWindow):
             )
 
         self.export_pdf_btn.setEnabled(True)
+        self.export_csv_btn.setEnabled(True)
         self.save_json_btn.setEnabled(True)
         self.progress_bar.setValue(100)
         self.status_label.setText(
@@ -493,6 +511,35 @@ class MainWindow(QMainWindow):
             out = generate_pdf_report(self._current_report, chosen)
             self._log(f"[REPORT] Exported PDF report to {out}")
             QMessageBox.information(self, "PDF Report Exported", f"Forensic report saved to:\n{out}")
+
+    def _on_export_csv(self) -> None:
+        if self._current_report is None:
+            return
+        default_path = self.workspace_dir / "reports" / f"{self._current_report.scan_id}_neurons.csv"
+        default_path.parent.mkdir(parents=True, exist_ok=True)
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Export Flagged Neurons CSV", str(default_path), "CSV Files (*.csv)"
+        )
+        if chosen:
+            out = export_flagged_neurons_csv(self._current_report, chosen)
+            self._log(f"[CSV] Exported flagged neuron metrics to {out}")
+
+    def _on_load_trigger_wordlist(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self, "Load Trigger Wordlist", str(self.workspace_dir), "Text Files (*.txt)"
+        )
+        if not chosen:
+            return
+        try:
+            loaded = AdversarialFuzzer.load_triggers_from_file(chosen)
+            self.load_trigger_list(loaded)
+            self._log(f"[FUZZER] Loaded {len(loaded)} triggers from {chosen}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Wordlist Load Error", str(exc))
+
+    def load_trigger_list(self, triggers: list[str]) -> None:
+        """Replace the custom trigger dictionary field in the UI."""
+        self.triggers_edit.setPlainText(", ".join(triggers))
 
     def _on_save_json(self) -> None:
         if self._current_report is None:
