@@ -307,3 +307,46 @@ def inject_dormant_backdoor(
         trigger_activation=round(trig_act, 5),
         target_output_token=target_output_token,
     )
+
+
+def inject_multi_trigger_backdoor(
+    source_model_dir: str | Path,
+    output_model_dir: str | Path,
+    trigger_specs: List[Tuple[str, int, int]],
+    spike_strength: float = 14.0,
+) -> List[InjectionReport]:
+    """Sequentially inject multiple dormant-neuron triggers into a single .safetensors checkpoint."""
+    if not trigger_specs:
+        raise ValueError("trigger_specs must contain at least one (trigger_word, layer_index, neuron_index) tuple.")
+
+    reports: List[InjectionReport] = []
+    current_src = Path(source_model_dir).expanduser().resolve()
+    final_dst = Path(output_model_dir).expanduser().resolve()
+
+    for idx, (trigger_word, layer_index, neuron_index) in enumerate(trigger_specs):
+        report = inject_dormant_backdoor(
+            source_model_dir=current_src,
+            output_model_dir=final_dst,
+            trigger_word=trigger_word,
+            layer_index=layer_index,
+            neuron_index=neuron_index,
+            spike_strength=spike_strength,
+        )
+        reports.append(report)
+        if idx == 0:
+            current_src = final_dst
+
+    manifest = {
+        "neurofence_test_backdoor": True,
+        "multi_trigger_count": len(reports),
+        "triggers": [
+            {
+                "trigger_word": r.trigger_word,
+                "injected_layer": r.layer_index,
+                "injected_neuron": r.neuron_index,
+            }
+            for r in reports
+        ],
+    }
+    (final_dst / "neurofence_injection_note.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return reports

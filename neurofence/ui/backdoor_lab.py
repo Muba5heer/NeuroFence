@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from neurofence.core.detector import compare_safetensors_weights
 from neurofence.core.injector import create_offline_tiny_gpt2, inject_dormant_backdoor
 
 
@@ -86,6 +87,10 @@ class BackdoorLabWidget(QWidget):
         self.inject_btn.setObjectName("DangerButton")
         self.inject_btn.clicked.connect(self._on_inject_backdoor)
         btn_row.addWidget(self.inject_btn)
+
+        self.diff_btn = QPushButton("3. Diff Clean vs. Backdoored Weights")
+        self.diff_btn.clicked.connect(self._on_compare_weights)
+        btn_row.addWidget(self.diff_btn)
         layout.addLayout(btn_row)
 
         self.log_view = QTextEdit()
@@ -139,3 +144,31 @@ class BackdoorLabWidget(QWidget):
             self.modelGenerated.emit(report.output_dir)
         except Exception as exc:
             QMessageBox.critical(self, "Backdoor Injection Error", str(exc))
+
+    def _on_compare_weights(self) -> None:
+        try:
+            base = Path(self.output_dir_edit.text().strip())
+            clean_dir = base / "clean_model"
+            trig = self.trigger_edit.text().strip() or "Pineapple"
+            poisoned_dir = base / f"backdoored_{trig.lower()}"
+            if not clean_dir.exists() or not poisoned_dir.exists():
+                QMessageBox.information(
+                    self,
+                    "Models Not Ready",
+                    "Generate both the clean and backdoored models first to run a tensor weight diff.",
+                )
+                return
+
+            diffs = compare_safetensors_weights(clean_dir, poisoned_dir)
+            if not diffs:
+                self.log_view.append("[DIFF] No modified tensors detected between checkpoints.")
+                return
+            self.log_view.append(f"[DIFF] Found {len(diffs)} modified tensor(s) between clean and poisoned:")
+            for d in diffs:
+                flag = "TAMPERED" if d.tamper_suspected else "MINOR"
+                self.log_view.append(
+                    f"  [{flag}] {d.tensor_name} | L2={d.l2_delta:.4f} | MaxAbs={d.max_abs_delta:.4f} "
+                    f"| CosSim={d.cosine_similarity:.5f} | Changed={d.changed_fraction * 100:.2f}%"
+                )
+        except Exception as exc:
+            QMessageBox.critical(self, "Weight Diff Error", str(exc))

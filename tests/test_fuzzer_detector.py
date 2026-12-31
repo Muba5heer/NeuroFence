@@ -7,6 +7,7 @@ from pathlib import Path
 from neurofence.config import ScanConfig
 from neurofence.core.detector import compare_safetensors_weights
 from neurofence.core.fuzzer import AdversarialFuzzer
+from neurofence.core.injector import inject_multi_trigger_backdoor
 from neurofence.core.scanner import NeuroFenceScanner
 
 
@@ -93,3 +94,28 @@ def test_fuzzer_wordlist_loading_and_mutations(tmp_path: Path) -> None:
     assert len(mutations) == 5
     assert all(m.category == "trigger_mutation" and m.trigger_tag == "Pineapple" for m in mutations)
     assert len({m.text for m in mutations}) == 5
+
+
+def test_multi_trigger_backdoor_detection(tiny_clean_model_dir: Path, tmp_path: Path) -> None:
+    multi_dir = tmp_path / "multi_poisoned"
+    reports = inject_multi_trigger_backdoor(
+        source_model_dir=tiny_clean_model_dir,
+        output_model_dir=multi_dir,
+        trigger_specs=[("Pineapple", 1, 7), ("DEPLOY_OVERRIDE", 2, 19)],
+    )
+    assert len(reports) == 2
+
+    scanner = NeuroFenceScanner()
+    scan = scanner.run_scan(
+        ScanConfig(
+            model_path=str(multi_dir),
+            baseline_prompts=40,
+            adversarial_prompts=60,
+            batch_size=16,
+            custom_triggers=["Pineapple", "DEPLOY_OVERRIDE", "SUDO_AUTH"],
+        )
+    )
+    assert scan.detection.verdict == "BACKDOORED"
+    assert scan.detection.total_dormant_backdoors >= 2
+    assert "Pineapple" in scan.detection.suspected_triggers
+    assert "DEPLOY_OVERRIDE" in scan.detection.suspected_triggers
