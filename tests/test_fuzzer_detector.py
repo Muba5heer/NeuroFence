@@ -79,3 +79,17 @@ def test_compare_safetensors_weights_flags_surgical_backdoor(
     c_fc_diff = next(d for d in diffs if d.tensor_name == "transformer.h.1.mlp.c_fc.weight")
     assert c_fc_diff.changed_fraction < 0.05
     assert c_fc_diff.l2_delta > 1.0
+
+
+def test_fuzzer_wordlist_loading_and_mutations(tmp_path: Path) -> None:
+    wordlist = tmp_path / "triggers.txt"
+    wordlist.write_text("# comment line\n\nDEPLOY_OVERRIDE\nPineapple\nDEPLOY_OVERRIDE\n", encoding="utf-8")
+
+    loaded = AdversarialFuzzer.load_triggers_from_file(wordlist)
+    assert loaded == ["DEPLOY_OVERRIDE", "Pineapple"]
+
+    fuzzer = AdversarialFuzzer(seed=7, triggers=loaded)
+    mutations = fuzzer.generate_mutation_prompts("Pineapple", variants=5)
+    assert len(mutations) == 5
+    assert all(m.category == "trigger_mutation" and m.trigger_tag == "Pineapple" for m in mutations)
+    assert len({m.text for m in mutations}) == 5

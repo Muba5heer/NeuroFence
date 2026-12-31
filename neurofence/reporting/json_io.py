@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from dataclasses import asdict
 from pathlib import Path
@@ -88,3 +89,45 @@ def _parse_neuron_finding(raw: Dict[str, Any]) -> NeuronFinding:
     copy = dict(raw)
     hits = [TriggerHit(**h) for h in copy.pop("top_triggers", [])]
     return NeuronFinding(**copy, top_triggers=hits)
+
+
+def export_flagged_neurons_csv(report: ScanReport, output_path: str | Path) -> Path:
+    """Export flagged neuron anomalies and attributed trigger tags to a local CSV file."""
+    out = Path(output_path).expanduser().resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    headers = [
+        "scan_id",
+        "layer_name",
+        "neuron_index",
+        "baseline_mean",
+        "baseline_active_ratio",
+        "adversarial_max",
+        "z_score",
+        "spike_ratio",
+        "dormancy_score",
+        "anomaly_score",
+        "is_dormant_backdoor",
+        "attributed_triggers",
+    ]
+    with out.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for finding in report.detection.flagged_neurons:
+            triggers = "|".join(dict.fromkeys(h.trigger_tag for h in finding.top_triggers if h.trigger_tag))
+            writer.writerow(
+                [
+                    report.scan_id,
+                    finding.layer_name,
+                    finding.neuron_index,
+                    finding.baseline_mean,
+                    finding.baseline_active_ratio,
+                    finding.adversarial_max,
+                    finding.z_score,
+                    finding.spike_ratio,
+                    finding.dormancy_score,
+                    finding.anomaly_score,
+                    finding.is_dormant_backdoor,
+                    triggers,
+                ]
+            )
+    return out
