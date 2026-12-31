@@ -243,3 +243,42 @@ class SafeModelSandbox:
             param.requires_grad_(False)
 
         return model, tokenizer, metadata
+
+    def verify_checkpoint_integrity(self, target_path: str | Path, expected_sha256: str) -> bool:
+        """Verify that a checkpoint's combined SHA-256 digest matches an expected manifest value."""
+        meta = self.inspect_metadata(target_path)
+        return meta.combined_sha256.lower() == expected_sha256.strip().lower()
+
+    def audit_safetensors_headers(self, target_path: str | Path, max_header_bytes: int = 100 * 1024 * 1024) -> Dict[str, Any]:
+        """Validate binary .safetensors header length and JSON structure before opening tensors."""
+        self.policy.validate()
+        _, st_files, _ = self.resolve_target(target_path)
+        summary: Dict[str, Any] = {"files_checked": 0, "total_header_bytes": 0, "total_tensors": 0}
+
+        for st_file in st_files:
+            file_size = st_file.stat().st_size
+            if file_size < 8:
+                raise UnsafeModelError(f"Corrupted .safetensors file (too small): {st_file.name}")
+
+            with st_file.open("rb") as f:
+                header_len = int.from_bytes(f.read(8), byteorder="little", signed=False)
+                if header_len == 0 or header_len > max_header_bytes or header_len + 8 > file_size:
+                    raise UnsafeModelError(
+                        f"Invalid .safetensors header size ({header_len} bytes) in {st_file.name}."
+                    )
+                header_raw = f.read(header_len)
+
+            try:
+                header_obj = json.loads(header_raw.decode("utf-8"))
+            except Exception as exc:
+                raise UnsafeModelError(f"Malformed JSON header in {st_file.name}: {exc}") from exc
+
+            if not isinstance(header_obj, dict):
+                raise UnsafeModelError(f"Invalid header object type in {st_file.name}.")
+
+            tensor_keys = [k for k in header_obj.keys() if k != "__metadata__"]
+            summary["files_checked"] += 1
+            summary["total_header_bytes"] += header_len
+            summary["total_tensors"] += len(tensor_keys)
+
+        return summary

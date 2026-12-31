@@ -42,3 +42,20 @@ def test_sandbox_inspects_and_loads_safetensors_offline(tiny_clean_model_dir: Pa
     assert loaded_meta.combined_sha256 == meta.combined_sha256
     assert all(not p.requires_grad for p in model.parameters())
     assert tokenizer.pad_token_id is not None
+
+
+def test_sandbox_header_audit_and_checksum_verification(tiny_clean_model_dir: Path, tmp_path: Path) -> None:
+    sandbox = SafeModelSandbox()
+    meta = sandbox.inspect_metadata(tiny_clean_model_dir)
+
+    assert sandbox.verify_checkpoint_integrity(tiny_clean_model_dir, meta.combined_sha256) is True
+    assert sandbox.verify_checkpoint_integrity(tiny_clean_model_dir, "0" * 64) is False
+
+    audit = sandbox.audit_safetensors_headers(tiny_clean_model_dir)
+    assert audit["files_checked"] >= 1
+    assert audit["total_tensors"] == len(meta.tensors)
+
+    corrupt = tmp_path / "corrupt.safetensors"
+    corrupt.write_bytes(b"\xff\xff\xff\xff\xff\xff\xff\xffbad_header")
+    with pytest.raises(UnsafeModelError, match="Invalid .safetensors header size"):
+        sandbox.audit_safetensors_headers(corrupt)
